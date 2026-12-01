@@ -1,0 +1,22 @@
+{
+  "name": "antigem-exe-builder",
+  "version": "1.0.0",
+  "description": "MCP para AntiGem que compila .exe de Windows usando GitHub Actions gratuitos en repos públicos.",
+  "license": "AGPL-3.0-or-later",
+  "author": "Yandrox",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "check": "node --check server/index.js && node --check server/lib/github.js && node --check server/lib/detect.js && node --check server/lib/artifacts.js && node --check server/lib/errors.js && node --check server/lib/logger.js && node --check server/tools/triggerBuild.js && node --check server/tools/checkBuild.js && node --check server/tools/downloadExe.js && node --check server/tools/buildAll.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@octokit/rest": "^21.0.0",
+    "adm-zip": "^0.5.16"
+  }
+}

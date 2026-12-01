@@ -1,0 +1,29 @@
+{
+  "id": "antigem-exe-builder",
+  "name": "antigem-exe-builder",
+  "version": "1.0.0",
+  "description": "Compila repos públicos de GitHub a .exe de Windows usando GitHub Actions gratuitos. Sin compilación local, sin tarjetas, sin servicios de pago.",
+  "author": "Yandrox",
+  "license": "AGPL-3.0-or-later",
+  "mcp": {
+    "command": "node",
+    "args": ["server/index.js"],
+    "env": {}
+  },
+  "config": {
+    "githubToken": {
+      "type": "secret",
+      "required": true,
+      "env": "GITHUB_TOKEN",
+      "description": "PAT de GitHub con scopes repo + workflow. Solo se usa para leer repos y disparar workflows."
+    },
+    "defaultTimeoutMs": {
+      "type": "number",
+      "required": false,
+      "default": 1800000,
+      "env": "DEFAULT_TIMEOUT_MS",
+      "description": "Timeout por defecto de cada build en milisegundos (60000–7200000)."
+    }
+  },
+  "skills": ["skills/build-exe.md"]
+}

@@ -1,0 +1,212 @@
+# Workflow inyectado por antigem-exe-builder.
+# Compila un .exe de Windows sin secretos ni credenciales, apto para repos públicos.
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_type:
+        description: 'Tipo de proyecto a compilar'
+        required: true
+        type: choice
+        options:
+          - cpp
+          - python
+          - rust
+          - go
+          - node
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ inputs.project_type }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preparar carpeta dist
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          "REPO_NAME=$($env:GITHUB_REPOSITORY.Split('/')[-1])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # ───────────────────────────── C++ ─────────────────────────────
+      - name: Instalar MinGW (C++)
+        if: inputs.project_type == 'cpp'
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar MinGW" }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Compilar C++
+        if: inputs.project_type == 'cpp'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path CMakeLists.txt) {
+            Write-Host 'Compilando con CMake…'
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+            if ($LASTEXITCODE -ne 0) { throw 'cmake configure falló' }
+            cmake --build build --config Release
+            if ($LASTEXITCODE -ne 0) { throw 'cmake build falló' }
+            Get-ChildItem -Path build -Recurse -Filter *.exe -File | ForEach-Object {
+              Copy-Item $_.FullName -Destination (Join-Path dist $_.Name) -Force
+            }
+          } elseif ((Test-Path Makefile) -or (Test-Path makefile)) {
+            Write-Host 'Compilando con Make…'
+            make
+            if ($LASTEXITCODE -ne 0) { throw 'make falló' }
+            Get-ChildItem -Path . -Filter *.exe -File | ForEach-Object {
+              Copy-Item $_.FullName -Destination (Join-Path dist $_.Name) -Force
+            }
+          } else {
+            $sources = @(Get-ChildItem -Recurse -File | Where-Object { $_.Extension -in '.cpp', '.cc', '.cxx' })
+            if ($sources.Count -eq 0) { $sources = @(Get-ChildItem -Recurse -File | Where-Object { $_.Extension -eq '.c' }) }
+            if ($sources.Count -eq 0) { throw 'No se encontraron fuentes .cpp/.c para compilar' }
+            Write-Host "Compilando $($sources.Count) archivo(s) con g++ estático…"
+            g++ -std=c++17 -O2 -static -static-libgcc -static-libstdc++ -o "dist\$env:REPO_NAME.exe" $sources.FullName
+            if ($LASTEXITCODE -ne 0) { throw 'g++ falló' }
+          }
+
+      # ───────────────────────────── Python ─────────────────────────────
+      - name: Preparar Python
+        if: inputs.project_type == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compilar Python
+        if: inputs.project_type == 'python'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { python -m pip install -r requirements.txt }
+          if (Test-Path pyproject.toml) {
+            python -m pip install .
+            if ($LASTEXITCODE -ne 0) { Write-Host 'Aviso: pip install . falló; se continúa con PyInstaller' }
+          }
+          python -m pip install pyinstaller
+
+          $entry = $null
+          foreach ($candidate in @('main.py', 'app.py', 'cli.py', 'run.py', 'src\main.py', 'src\app.py')) {
+            if (Test-Path $candidate) { $entry = $candidate; break }
+          }
+          if (-not $entry) {
+            $entry = Get-ChildItem -Recurse -File -Filter *.py |
+              Where-Object { $_.FullName -notmatch '\\(venv|\.venv|tests|build|dist)\\' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $entry) { throw 'No se encontró ningún script .py para empaquetar' }
+          Write-Host "Entry point: $entry"
+
+          $name = $env:REPO_NAME
+          python -m PyInstaller --onefile --noconfirm --clean `
+            --name $name `
+            --distpath dist --workpath build --specpath build `
+            $entry
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller falló' }
+
+      # ───────────────────────────── Rust ─────────────────────────────
+      - name: Compilar Rust
+        if: inputs.project_type == 'rust'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build falló' }
+          $exes = Get-ChildItem -Path 'target\release' -Filter *.exe -File
+          if (-not $exes) { throw 'cargo no generó ningún .exe' }
+          foreach ($exe in $exes) { Copy-Item $exe.FullName -Destination (Join-Path dist $exe.Name) -Force }
+
+      # ───────────────────────────── Go ─────────────────────────────
+      - name: Preparar Go
+        if: inputs.project_type == 'go'
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Build Go
+        if: inputs.project_type == 'go'
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = $env:REPO_NAME
+          go build -o "dist\$name.exe" .
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'No hay main en la raíz, probando cmd/…'
+            $mains = Get-ChildItem -Path cmd -Directory -ErrorAction SilentlyContinue
+            if ($mains) {
+              $built = $false
+              foreach ($dir in $mains) {
+                go build -o "dist\$($dir.Name).exe" "./$($dir.Name)"
+                if ($LASTEXITCODE -eq 0) { $built = $true }
+              }
+              if (-not $built) { throw 'go build falló en cmd/*' }
+            } else {
+              throw 'go build falló y no existe cmd/'
+            }
+          }
+
+      # ───────────────────────────── Node ─────────────────────────────
+      - name: Preparar Node
+        if: inputs.project_type == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Compilar Node con pkg
+        if: inputs.project_type == 'node'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
+          if ($LASTEXITCODE -ne 0) { throw 'npm install falló' }
+
+          $name = $env:REPO_NAME
+          $entry = $null
+          foreach ($candidate in @('src\index.js', 'index.js', 'server.js', 'app.js', 'main.js', 'bin\cli.js')) {
+            if (Test-Path $candidate) { $entry = $candidate; break }
+          }
+          if (-not $entry) {
+            $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+            if ($pkg.main) { $entry = $pkg.main }
+            elseif ($pkg.bin) {
+              $bin = $pkg.bin
+              if ($bin -is [string]) { $entry = $bin } else { $entry = $bin.PSObject.Properties.Value | Select-Object -First 1 }
+            }
+          }
+          if (-not $entry) { throw 'No se encontró punto de entrada para pkg (main/bin/index.js)' }
+
+          npx --yes pkg@5.8.1 $entry --targets node18-win-x64 --output "dist\$name.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'pkg falló al generar el .exe' }
+
+      # ───────────────────────────── Artifact ─────────────────────────────
+      - name: Verificar resultado
+        shell: pwsh
+        run: |
+          $exes = Get-ChildItem dist -Filter *.exe -File -ErrorAction SilentlyContinue
+          if (-not $exes) { throw 'No se generó ningún .exe en dist/' }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Subir artifact windows-exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 7

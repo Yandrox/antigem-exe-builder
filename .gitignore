@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.log
+.env
+*.exe
+.DS_Store
+Contexto.md
+contexto.md
