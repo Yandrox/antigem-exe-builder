@@ -11,7 +11,7 @@
 
 import { Octokit } from '@octokit/rest';
 import { createLogger, maskSecret } from './logger.js';
-import { normalizeError } from './errors.js';
+import { normalizeError, GitHubRequestError } from './errors.js';
 
 const log = createLogger('github');
 
@@ -72,15 +72,21 @@ export function retryDelayMs(error, attempt) {
  * @returns {Promise<T>}
  */
 export async function withRetry(fn, maxRetries = 3, options = {}) {
+  // Tolerancia: permite withRetry(fn, { label }) por error de llamada.
+  if (maxRetries && typeof maxRetries === 'object') {
+    options = maxRetries;
+    maxRetries = 3;
+  }
+  const retries = Number.isInteger(maxRetries) && maxRetries >= 0 ? maxRetries : 3;
   const label = options.label || 'github-request';
   let lastError;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
       return await fn();
     } catch (error) {
       lastError = error;
-      const canRetry = attempt < maxRetries && isRetryable(error);
+      const canRetry = attempt < retries && isRetryable(error);
       if (!canRetry) break;
 
       const delay = retryDelayMs(error, attempt + 1);
@@ -313,6 +319,134 @@ export async function downloadArtifact(octokit, { owner, repo, artifactId }) {
   );
   const data = response.data;
   return Buffer.isBuffer(data) ? data : Buffer.from(data);
+}
+
+/**
+ * Obtiene la URL firmada de descarga de un artifact sin seguir la redirección.
+ * Así el token solo se envía a api.github.com, nunca al storage externo.
+ *
+ * @param {string} token PAT.
+ * @param {{owner: string, repo: string, artifactId: number}} params
+ * @returns {Promise<string>} URL firmada (caduca en ~1 min).
+ */
+export async function getArtifactLocation(token, { owner, repo, artifactId }) {
+  const url = `https://api.github.com/repos/${owner}/${repo}/actions/artifacts/${artifactId}/zip`;
+  let response;
+  try {
+    response = await withRetry(
+      () =>
+        fetch(url, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'antigem-exe-builder/1.0.0',
+          },
+        }),
+      3,
+      { label: `artifact location ${owner}/${repo}#${artifactId}` }
+    );
+  } catch (error) {
+    throw new GitHubRequestError(`No se pudo obtener la URL del artifact: ${error?.message || 'error de red'}`, '', { owner, repo });
+  }
+
+  if (response.status === 302 || response.status === 301 || response.status === 307) {
+    const location = response.headers.get('location');
+    if (location) return location;
+  }
+  if (response.status >= 400) {
+    throw normalizeError(Object.assign(new Error(`HTTP ${response.status} al pedir el artifact`), { status: response.status }), {
+      owner,
+      repo,
+    });
+  }
+  throw new GitHubRequestError('GitHub no devolvió una URL de descarga para el artifact.', 'Reintenta; si persiste, vuelve a compilar.', {
+    owner,
+    repo,
+  });
+}
+
+/**
+ * Descarga un trozo de artifact con Range, respetando un presupuesto de tiempo.
+ * Permite reanudar descargas cortadas por red lenta o por el timeout del cliente MCP.
+ *
+ * @param {string} token PAT.
+ * @param {{owner: string, repo: string, artifactId: number, offset?: number, deadline?: number}} params
+ * @returns {Promise<{data: Buffer, received: number, total: number, complete: boolean, restarted: boolean, aborted: boolean}>}
+ */
+export async function downloadArtifactRange(token, { owner, repo, artifactId, offset = 0, deadline = Date.now() + 45000 }) {
+  const location = await getArtifactLocation(token, { owner, repo, artifactId });
+  const headers = { 'User-Agent': 'antigem-exe-builder/1.0.0' };
+  if (offset > 0) headers.Range = `bytes=${offset}-`;
+
+  let response;
+  try {
+    response = await fetch(location, { headers, redirect: 'follow' });
+  } catch (error) {
+    throw new GitHubRequestError(`Conexión interrumpida al descargar el artifact: ${error?.message || 'error de red'}`, '', {
+      owner,
+      repo,
+    });
+  }
+
+  const restarted = offset > 0 && response.status === 200;
+  if (!response.ok && response.status !== 206) {
+    throw new GitHubRequestError(`El storage del artifact respondió HTTP ${response.status}.`, 'Reintenta la descarga en unos segundos.', {
+      owner,
+      repo,
+    });
+  }
+
+  const contentRange = response.headers.get('content-range') || '';
+  const rangeMatch = /\/(\d+)\s*$/.exec(contentRange);
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  const total = rangeMatch ? Number(rangeMatch[1]) : (restarted ? contentLength : contentLength + offset);
+
+  const chunks = [];
+  let inChunk = 0;
+  let aborted = false;
+  if (response.body) {
+    const reader = response.body.getReader();
+    let firstChunk = true;
+    try {
+      while (true) {
+        // Siempre se lee al menos un trozo, aunque el presupuesto ya expirara
+        // mientras se obtenía la URL firmada.
+        if (!firstChunk && Date.now() >= deadline) {
+          aborted = true;
+          try {
+            await reader.cancel();
+          } catch {
+            // La cancelación puede fallar si el stream ya terminó.
+          }
+          break;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buffer = Buffer.from(value);
+        chunks.push(buffer);
+        inChunk += buffer.length;
+        firstChunk = false;
+        if (total > 0 && offset + inChunk >= total) break;
+      }
+    } catch (error) {
+      // Se conserva lo descargado para reanudar en la siguiente llamada.
+      aborted = true;
+      log.warn('Descarga interrumpida, se reanudará', { received: inChunk, offset, message: error?.message });
+    }
+  }
+
+  const data = Buffer.concat(chunks);
+  const base = restarted ? 0 : offset;
+  return {
+    data,
+    received: data.length,
+    total: total || base + data.length,
+    complete: total > 0 ? base + data.length >= total : false,
+    restarted,
+    aborted,
+  };
 }
 
 /**

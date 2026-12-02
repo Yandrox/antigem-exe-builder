@@ -30,12 +30,23 @@ Usa esta skill cuando el usuario:
 exe_build_all({ owner, repo, ref?, savePath, timeoutMs? })
 ```
 
-Una sola llamada: dispara el build, espera y descarga el .exe. Es el tool por defecto.
+Es el tool por defecto: dispara el build, espera y descarga el .exe.
 
 1. Pide al usuario solo lo imprescindible: `owner/repo` y dónde guardar (`savePath`, por ejemplo `/sdcard/Download/app.exe`).
 2. Llama a `exe_build_all`.
-3. Si responde `ok: true`, muestra `savedPath`, `sizeBytes`, `runId` y `htmlUrl`.
-4. Si responde `isError: true`, lee `error`, `hint` y `details.stage` y actúa según la tabla de abajo.
+3. **Si la respuesta trae `pending: true`**, no es un error: el build o la descarga siguen en marcha. Vuelve a llamar al **mismo tool con los argumentos de `nextCall`** (incluye `runId`) hasta recibir `stage: "completed"`.
+   - Cada llamada MCP se limita a ~50 s para no chocar con el timeout del cliente; un build de Windows suele necesitar 2–4 llamadas.
+   - **Nunca relances el build** en este punto: reutiliza el `runId`.
+4. Si responde `ok: true` y `stage: "completed"`, muestra `savedPath`, `sizeBytes`, `runId` y `htmlUrl`.
+5. Si responde `isError: true`, lee `error`, `hint` y `details.stage` y actúa según la tabla de abajo.
+
+Estados posibles de `stage`:
+
+| `stage` | Significado | Acción |
+| --- | --- | --- |
+| `building` | Compilando (o en cola) | Repetir la llamada con `nextCall` |
+| `downloading` | Descargando el artifact (`percent`) | Repetir la llamada con `nextCall` |
+| `completed` | .exe guardado | Mostrar resultado al usuario |
 
 ### ¿Cuándo usar los tools individuales?
 
@@ -47,6 +58,8 @@ Solo si se necesita control fino:
 | El build tardó más que el timeout | `exe_check_build({ runId, waitForCompletion: true, timeoutMs })` (no relanzar) |
 | El .exe ya existe y solo falta descargarlo | `exe_download({ runId, savePath })` |
 | Otro runner ya hizo el build | `exe_download` con el `runId` existente |
+
+> `exe_check_build` con `waitForCompletion: true` espera como máximo ~55 s por llamada y devuelve `pending: true` si sigue en marcha: repite con el mismo `runId`.
 
 ## Parámetros
 
@@ -60,6 +73,7 @@ Solo si se necesita control fino:
 | `savePath` | string | sí | `/sdcard/...`, `/storage/...` o `/data/data/...`; se rechaza `..` |
 | `timeoutMs` | number | no | 60000–7200000; por defecto 1800000 (30 min) |
 | `projectType` | enum | no | `cpp`, `python`, `rust`, `go`, `node`; si falta se detecta |
+| `runId` | integer | no | Continuar un build ya lanzado (lo devuelve una respuesta `pending`) |
 
 ### `exe_trigger_build`
 
@@ -134,6 +148,22 @@ Solo si se necesita control fino:
 
 ```json
 { "name": "exe_download", "arguments": { "owner": "Yandrox", "repo": "mi-app-go", "runId": 123456789, "savePath": "/sdcard/Download" } }
+```
+
+**Continuar un build o descarga pendiente (importante):**
+
+Si `exe_build_all` responde `pending: true`, repite exactamente esto hasta que `stage` sea `completed`:
+
+```json
+{
+  "name": "exe_build_all",
+  "arguments": {
+    "owner": "Yandrox",
+    "repo": "mi-app-go",
+    "savePath": "/sdcard/Download/mi-app.exe",
+    "runId": 123456789
+  }
+}
 ```
 
 ## Buenas prácticas al responder al usuario

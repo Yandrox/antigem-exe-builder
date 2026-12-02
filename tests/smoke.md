@@ -159,6 +159,8 @@ file /sdcard/Download/hello.exe       # PE32+ executable (console) x86-64, for M
 
 **Esperado:** `ok: true`, `stage: "completed"`, `projectType`, `conclusion: "success"`, `savedPath`, `sizeBytes`, `elapsedSeconds`.
 
+> **Importante:** si devuelve `pending: true` (lo normal, un build tarda más que los 60 s del cliente MCP), repite la llamada con los argumentos de `nextCall` (incluyen `runId`) hasta `stage: "completed"`. Nunca relances el build.
+
 ---
 
 ## 3. Casos de error (deben devolver `isError: true` con `{ error, message, hint }`)

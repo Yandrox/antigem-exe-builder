@@ -16,6 +16,7 @@ import os from 'node:os';
 import AdmZip from 'adm-zip';
 import { ValidationError, ArtifactMissingError } from './errors.js';
 import { createLogger } from './logger.js';
+import { downloadArtifactRange } from './github.js';
 
 const log = createLogger('artifacts');
 
@@ -202,6 +203,93 @@ export function listExeInZip(zipBuffer) {
       .map((entry) => entry.entryName);
   } catch {
     return [];
+  }
+}
+
+/** Carpeta donde se guardan las descargas parciales. */
+function partialDir() {
+  return path.join(os.tmpdir(), 'antigem-exe-builder');
+}
+
+/** Nombre seguro para el archivo parcial. */
+function partialFileName({ owner, repo, runId, artifactId }) {
+  const safe = (value) => String(value).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return `${safe(owner)}-${safe(repo)}-${runId}-${artifactId}.zip`;
+}
+
+/**
+ * Descarga (o continúa) el ZIP de un artifact por trozos, respetando el
+ * presupuesto de tiempo de una petición MCP. Devuelve complete=false si aún
+ * falta contenido; la siguiente llamada reanuda desde el byte actual.
+ *
+ * @param {{token: string, owner: string, repo: string, runId: number, artifactId: number}} params
+ * @param {number} [budgetMs=40000] Tiempo máximo de descarga en esta llamada.
+ * @returns {Promise<{path: string, complete: boolean, received: number, total: number, percent: number}>}
+ */
+export async function ensureArtifactZip({ token, owner, repo, runId, artifactId }, budgetMs = 40000) {
+  const dir = partialDir();
+  await fs.mkdir(dir, { recursive: true });
+  const partPath = path.join(dir, partialFileName({ owner, repo, runId, artifactId }));
+
+  let received = 0;
+  try {
+    received = (await fs.stat(partPath)).size;
+  } catch {
+    received = 0;
+  }
+
+  const deadline = Date.now() + Math.max(5000, budgetMs);
+  let total = 0;
+  let attempts = 0;
+
+  while (Date.now() < deadline && attempts < 50) {
+    attempts += 1;
+    let chunk;
+    try {
+      chunk = await downloadArtifactRange(token, { owner, repo, artifactId, offset: received, deadline });
+    } catch (error) {
+      // Si ya hay progreso, no se pierde: se devuelve lo descargado.
+      if (received > 0) {
+        log.warn('Descarga interrumpida; se reanudará', { received, message: error?.message });
+        break;
+      }
+      throw error;
+    }
+
+    total = chunk.total || total;
+    if (chunk.data.length > 0) {
+      if (chunk.restarted) {
+        await fs.writeFile(partPath, chunk.data);
+        received = chunk.data.length;
+      } else {
+        await fs.appendFile(partPath, chunk.data);
+        received += chunk.data.length;
+      }
+    }
+
+    if (chunk.complete || (total > 0 && received >= total)) {
+      log.info('ZIP de artifact descargado', { owner, repo, runId, artifactId, received, total });
+      return { path: partPath, complete: true, received, total, percent: 100 };
+    }
+
+    if (chunk.data.length === 0) break; // sin progreso: se reintentará luego
+  }
+
+  const percent = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 0;
+  log.info('Descarga parcial del artifact', { owner, repo, runId, artifactId, received, total, percent });
+  return { path: partPath, complete: false, received, total, percent };
+}
+
+/**
+ * Elimina el ZIP parcial una vez extraído el .exe.
+ *
+ * @param {string} partPath Ruta del ZIP parcial.
+ */
+export async function cleanupArtifactZip(partPath) {
+  try {
+    await fs.unlink(partPath);
+  } catch {
+    // Si ya no existe, no hay nada que limpiar.
   }
 }
 

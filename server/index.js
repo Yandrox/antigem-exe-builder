@@ -98,11 +98,11 @@ const toolDescriptors = TOOLS.map((tool) => ({
 function describeTool(name) {
   switch (name) {
     case 'exe_build_all':
-      return 'RECOMENDADO. Compila un repo público a .exe con GitHub Actions, espera a que termine y descarga el ejecutable al teléfono en una sola llamada. Usa este tool por defecto.';
+      return 'RECOMENDADO. Compila un repo público a .exe con GitHub Actions, espera y descarga el ejecutable. Si el build sigue en marcha devuelve { pending: true, runId }: vuelve a llamarlo con ese runId para continuar (no lo relances).';
     case 'exe_trigger_build':
       return 'Dispara solo la compilación de un repo público (detecta o recibe el tipo de proyecto, inyecta el workflow si falta) y devuelve el runId. Usa exe_build_all salvo que necesites control fino.';
     case 'exe_check_build':
-      return 'Consulta el estado de un run de compilación y, opcionalmente, espera hasta que termine o se agote el timeout. Devuelve status, conclusion, htmlUrl y elapsedSeconds.';
+      return 'Consulta el estado de un run y, opcionalmente, espera hasta 55 s por tramo. Si sigue en marcha devuelve pending=true con el mismo runId para volver a consultar. Devuelve status, conclusion, htmlUrl y elapsedSeconds.';
     case 'exe_download':
       return 'Descarga el artifact de un run ya completado con éxito y guarda el .exe en savePath (/sdcard, /storage o /data/data).';
     default:

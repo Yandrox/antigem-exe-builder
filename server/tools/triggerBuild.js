@@ -130,24 +130,25 @@ export async function ensureWorkflow(octokit, { owner, repo, defaultBranch }) {
 
 /**
  * Espera a que GitHub registre el run recién disparado y devuelve el más nuevo.
+ * Se compara contra los IDs existentes ANTES del dispatch en lugar de usar
+ * fechas: el reloj del teléfono puede no coincidir con el de GitHub.
  *
  * @param {import('@octokit/rest').Octokit} octokit Cliente.
- * @param {{owner: string, repo: string, ref: string, since: number}} params
+ * @param {{owner: string, repo: string, ref: string, knownRunIds: Set<number>}} params
  * @param {number} [maxAttempts=10]
  * @returns {Promise<{runId: number, status: string, htmlUrl: string}>}
  */
-async function waitForNewRun(octokit, { owner, repo, ref, since }, maxAttempts = 10) {
+async function waitForNewRun(octokit, { owner, repo, ref, knownRunIds }, maxAttempts = 10) {
   let lastSeen = [];
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const runs = await listWorkflowRuns(octokit, { owner, repo, workflowId: WORKFLOW_ID });
     lastSeen = runs;
-    const candidate = runs.find((run) => {
-      const createdAt = new Date(run.created_at || 0).getTime();
-      const branchOk = run.head_branch === ref;
-      const shaOk = run.head_sha && ref.length >= 7 && run.head_sha.startsWith(ref);
-      const fresh = createdAt >= since - 5000;
-      return fresh && (branchOk || shaOk || attempt > 3);
-    });
+    const fresh = runs.filter((run) => !knownRunIds.has(run.id));
+    const candidate =
+      fresh.find((run) => run.head_branch === ref) ||
+      fresh.find((run) => run.head_sha && ref.length >= 7 && run.head_sha.startsWith(ref)) ||
+      (attempt >= 5 ? fresh[0] : undefined);
+
     if (candidate) {
       return { runId: candidate.id, status: candidate.status, htmlUrl: candidate.html_url };
     }
@@ -207,8 +208,9 @@ export async function handler(rawArgs, ctx) {
     // 3. Workflow presente (se inyecta si falta).
     const { injected } = await ensureWorkflow(octokit, { owner, repo, defaultBranch });
 
-    // 4. Dispatch.
-    const since = Date.now();
+    // 4. Baseline de runs y dispatch.
+    const baseline = await listWorkflowRuns(octokit, { owner, repo, workflowId: WORKFLOW_ID });
+    const knownRunIds = new Set(baseline.map((run) => run.id));
     try {
       await dispatchWorkflow(octokit, {
         owner,
@@ -228,9 +230,9 @@ export async function handler(rawArgs, ctx) {
       throw error;
     }
 
-    // 5. Espera breve y recupera el run.
+    // 5. Espera breve y recupera el run (por IDs nuevos, no por fecha).
     await sleep(3000);
-    const run = await waitForNewRun(octokit, { owner, repo, ref, since });
+    const run = await waitForNewRun(octokit, { owner, repo, ref, knownRunIds });
 
     return {
       ok: true,

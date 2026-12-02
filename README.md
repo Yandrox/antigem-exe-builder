@@ -79,7 +79,21 @@ Usuario: "compila https://github.com/Yandrox/mi-script a un .exe y guárdalo en 
 Agente:   exe_build_all({ owner: "Yandrox", repo: "mi-script", savePath: "/sdcard/Download/mi-script.exe" })
 ```
 
-Respuesta correcta:
+Como un build de Windows tarda más que el timeout típico de un cliente MCP (60 s), cada tool trabaja en tramos de ~50 s y devuelve `pending: true` con un `nextCall`. El agente repite la llamada con el `runId` hasta que `stage` sea `completed`:
+
+```json
+{
+  "ok": true,
+  "pending": true,
+  "stage": "building",
+  "runId": 1234567890,
+  "status": "in_progress",
+  "htmlUrl": "https://github.com/Yandrox/mi-script/actions/runs/1234567890",
+  "nextCall": { "name": "exe_build_all", "arguments": { "...": "...", "runId": 1234567890 } }
+}
+```
+
+Respuesta final correcta:
 
 ```json
 {
@@ -99,7 +113,7 @@ Respuesta correcta:
 
 | Tool | Cuándo usarlo | Entrada |
 | --- | --- | --- |
-| `exe_build_all` | **Recomendado.** Todo en uno | `owner`, `repo`, `savePath`, `ref?`, `timeoutMs?`, `projectType?` |
+| `exe_build_all` | **Recomendado.** Todo en uno | `owner`, `repo`, `savePath`, `ref?`, `timeoutMs?`, `projectType?`, `runId?` (continuar) |
 | `exe_trigger_build` | Solo disparar y obtener `runId` | `owner`, `repo`, `ref?`, `projectType?` |
 | `exe_check_build` | Consultar o esperar un run | `owner`, `repo`, `runId`, `waitForCompletion?`, `timeoutMs?` |
 | `exe_download` | Descargar un run ya exitoso | `owner`, `repo`, `runId`, `savePath` |

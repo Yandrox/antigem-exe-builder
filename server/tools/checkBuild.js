@@ -11,6 +11,12 @@ import { createLogger } from '../lib/logger.js';
 const log = createLogger('tool:checkBuild');
 
 const POLL_INTERVAL_MS = 15000;
+/**
+ * Máximo que un tool bloquea una sola petición MCP. La mayoría de clientes
+ * MCP (incluido el SDK) cortan a los 60 s; un build de Windows tarda más,
+ * así que se trabaja por tramos y se devuelve un estado reanudable.
+ */
+export const MAX_BLOCK_MS = 55000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const inputSchema = {
@@ -45,11 +51,15 @@ const schema = {
   timeoutMs: { type: 'number', min: 60000, max: 7200000 },
 };
 
-/** Calcula segundos transcurridos desde el inicio del run. */
+/**
+ * Calcula segundos transcurridos usando SOLO fechas de GitHub.
+ * No se usa el reloj local porque puede estar desfasado del servidor.
+ */
 function elapsedSeconds(run) {
-  const start = new Date(run.run_started_at || run.created_at || Date.now()).getTime();
-  const end = run.status === 'completed' ? new Date(run.updated_at || Date.now()).getTime() : Date.now();
-  return Math.max(0, Math.round((end - start) / 1000));
+  const start = new Date(run.run_started_at || run.created_at || 0).getTime();
+  const end = new Date(run.updated_at || run.run_started_at || run.created_at || 0).getTime();
+  if (!start || !end || end < start) return 0;
+  return Math.round((end - start) / 1000);
 }
 
 /**
@@ -85,12 +95,15 @@ function toResult(run) {
  * @param {object} rawArgs Argumentos del agente.
  * @param {{token: string, defaultTimeoutMs: number}} ctx Contexto.
  */
-export async function handler(rawArgs, ctx) {
+export async function handler(rawArgs, ctx, blockMsOverride) {
   const args = validateInput(rawArgs, schema, 'exe_check_build');
   const { owner, repo, runId } = args;
   const wait = args.waitForCompletion === true;
   const timeoutMs = args.timeoutMs ?? ctx.defaultTimeoutMs ?? 1800000;
-  const deadline = Date.now() + timeoutMs;
+  // Un solo request MCP nunca debe bloquear más de ~55 s (o menos si el
+  // llamador comparte un presupuesto global, como hace exe_build_all).
+  const blockMs = Math.max(3000, Math.min(timeoutMs, MAX_BLOCK_MS, blockMsOverride ?? MAX_BLOCK_MS));
+  const deadline = Date.now() + blockMs;
 
   try {
     const octokit = githubClient(ctx.token);
@@ -108,11 +121,21 @@ export async function handler(rawArgs, ctx) {
     }
 
     if (run.status !== 'completed') {
-      throw new BuildTimeoutError(
-        `El build ${owner}/${repo}#${runId} no terminó en ${Math.round(timeoutMs / 1000)}s (estado: ${run.status}).`,
-        'Aumenta timeoutMs y vuelve a llamar a exe_check_build; no hace falta relanzar el build. También puedes revisar el progreso en htmlUrl.',
-        { owner, repo, runId, htmlUrl: run.html_url, status: run.status, elapsedSeconds: elapsedSeconds(run) }
-      );
+      // Si el timeout pedido cabe en este request, ya se agotó de verdad.
+      if (timeoutMs <= MAX_BLOCK_MS) {
+        throw new BuildTimeoutError(
+          `El build ${owner}/${repo}#${runId} no terminó en ${Math.round(timeoutMs / 1000)}s (estado: ${run.status}).`,
+          'Aumenta timeoutMs y vuelve a llamar a exe_check_build; no hace falta relanzar el build. También puedes revisar el progreso en htmlUrl.',
+          { owner, repo, runId, htmlUrl: run.html_url, status: run.status, elapsedSeconds: elapsedSeconds(run) }
+        );
+      }
+      // Tramos largos: se devuelve el progreso para que el agente continúe.
+      return {
+        ...toResult(run),
+        pending: true,
+        waitedMs: blockMs,
+        hint: 'El build sigue en marcha. Vuelve a llamar a exe_check_build con el mismo runId (waitForCompletion=true) para seguir esperando; no lo relances.',
+      };
     }
 
     return toResult(run);

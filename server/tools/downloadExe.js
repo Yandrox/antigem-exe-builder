@@ -3,8 +3,9 @@
  * Tool exe_download: descarga el artifact del run y guarda el .exe en el teléfono.
  */
 
-import { githubClient, getWorkflowRun, listRunArtifacts, downloadArtifact } from '../lib/github.js';
-import { saveArtifact, listExeInZip } from '../lib/artifacts.js';
+import fs from 'node:fs/promises';
+import { githubClient, getWorkflowRun, listRunArtifacts } from '../lib/github.js';
+import { saveArtifact, listExeInZip, ensureArtifactZip, cleanupArtifactZip } from '../lib/artifacts.js';
 import { ArtifactMissingError, WorkflowError, NAME_PATTERN, validateInput } from '../lib/errors.js';
 import { createLogger } from '../lib/logger.js';
 
@@ -55,7 +56,7 @@ function pickArtifact(artifacts) {
  * @param {object} rawArgs Argumentos del agente.
  * @param {{token: string}} ctx Contexto.
  */
-export async function handler(rawArgs, ctx) {
+export async function handler(rawArgs, ctx, budgetOverrideMs) {
   const args = validateInput(rawArgs, schema, 'exe_download');
   const { owner, repo, runId, savePath } = args;
 
@@ -99,8 +100,32 @@ export async function handler(rawArgs, ctx) {
       );
     }
 
-    // 3. Descargar y extraer.
-    const zipBuffer = await downloadArtifact(octokit, { owner, repo, artifactId: artifact.id });
+    // 3. Descargar por trozos (reanudable si la red o el cliente cortan).
+    const rawBudget = Number(process.env.DOWNLOAD_BUDGET_MS);
+    const envBudget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.min(Math.max(rawBudget, 5000), 50000) : 40000;
+    const budgetMs = Math.min(envBudget, Math.max(5000, budgetOverrideMs ?? envBudget));
+    const zipState = await ensureArtifactZip({ token: ctx.token, owner, repo, runId, artifactId: artifact.id }, budgetMs);
+
+    if (!zipState.complete) {
+      return {
+        ok: true,
+        pending: true,
+        stage: 'downloading',
+        owner,
+        repo,
+        runId,
+        artifactName: artifact.name,
+        receivedBytes: zipState.received,
+        totalBytes: zipState.total,
+        percent: zipState.percent,
+        htmlUrl: run.html_url,
+        savedPath: null,
+        hint: `Descarga al ${zipState.percent}% (${zipState.received}/${zipState.total} bytes). Vuelve a llamar al mismo tool (exe_build_all o exe_download) con los mismos argumentos: continúa desde donde se quedó, no reinicia.`,
+        nextCall: { name: 'exe_download', arguments: { owner, repo, runId, savePath } },
+      };
+    }
+
+    const zipBuffer = await fs.readFile(zipState.path);
     const exeNames = listExeInZip(zipBuffer);
     if (exeNames.length === 0) {
       throw new ArtifactMissingError(
@@ -111,6 +136,7 @@ export async function handler(rawArgs, ctx) {
     }
 
     const saved = await saveArtifact(zipBuffer, savePath);
+    await cleanupArtifactZip(zipState.path);
     log.info('exe descargado', { owner, repo, runId, savedPath: saved.savedPath, sizeBytes: saved.sizeBytes });
 
     return {
