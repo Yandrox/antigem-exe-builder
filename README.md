@@ -1,85 +1,87 @@
 # antigem-exe-builder
 
-MCP para **AntiGem** que compila repositorios públicos de GitHub a `.exe` de Windows usando **GitHub Actions gratuitos** y descarga el ejecutable al teléfono.
+MCP for **AntiGem** that compiles public GitHub repositories into Windows `.exe` files using **free GitHub Actions** and downloads the executable to the phone.
 
-- No compila en el teléfono: orquesta GitHub Actions.
-- Sin tarjetas, sin servicios de pago, sin secrets en el repo.
-- Repos públicos → minutos de Actions gratuitos e ilimitados.
-- Soporta **C++**, **Python**, **Rust**, **Go** y **Node.js**.
+- It does not compile on the phone: it orchestrates GitHub Actions.
+- No credit cards, no paid services, no secrets in the repo.
+- Public repos → free and unlimited Actions minutes.
+- Supports **C++**, **Python**, **Rust**, **Go**, and **Node.js**.
 
-## Cómo funciona
+[Read the README in Spanish](./docs/README.es.md)
+
+## How it works
 
 ```
 AntiGem (MCP) ──► GitHub API ──► GitHub Actions (windows-latest) ──► artifact windows-exe
        ▲                                                                   │
-       └──────────────── descarga y guarda el .exe en el teléfono ◄────────┘
+       └──────────────── downloads and saves the .exe to the phone ◄───────┘
 ```
 
-1. El MCP verifica que el repo sea público y detecta el tipo de proyecto.
-2. Si falta `.github/workflows/build-exe.yml`, lo inyecta con un commit.
-3. Dispara `workflow_dispatch` con el input `project_type`.
-4. Espera a que el build termine.
-5. Descarga el artifact `windows-exe`, extrae el `.exe` y lo guarda en `savePath`.
+1. The MCP verifies that the repo is public and detects the project type.
+2. If `.github/workflows/build-exe.yml` is missing, it injects it with a commit.
+3. It triggers `workflow_dispatch` with the `project_type` input.
+4. It waits for the build to finish.
+5. It downloads the `windows-exe` artifact, extracts the `.exe`, and saves it to `savePath`.
 
-## Requisitos
+## Requirements
 
-| Requisito | Detalle |
+| Requirement | Detail |
 | --- | --- |
-| AntiGem | Versión con soporte de MCP por stdio |
-| Node.js | ≥ 18 (incluido en AntiGem) |
-| PAT de GitHub | Scopes `repo` + `workflow` (o fine-grained con Actions y Contents: read/write) |
-| Repo público | Los builds gratuitos ilimitados son para repos públicos |
-| Push al repo | Solo si falta el workflow y el MCP debe inyectarlo |
+| AntiGem | Version with stdio MCP support |
+| Node.js | ≥ 18 (bundled with AntiGem) |
+| GitHub PAT | `repo` + `workflow` scopes (or fine-grained with Actions and Contents: read/write) |
+| Public repo | Free unlimited builds are for public repos |
+| Push access to the repo | Only if the workflow is missing and the MCP must inject it |
 
-## Instalación
+## Installation
 
-### Desde GitHub (AntiGem)
+### From GitHub (AntiGem)
 
-1. Abre AntiGem → **Ajustes → Extensiones/MCP**.
-2. Añade un MCP desde repositorio con la URL:
+1. Open AntiGem → **Settings → Extensions/MCP**.
+2. Add an MCP from a repository with the URL:
 
    ```
    https://github.com/Yandrox/antigem-exe-builder
    ```
 
-3. AntiGem descargará el repo, ejecutará `npm install` y arrancará `node server/index.js`.
-4. En la configuración del MCP, rellena:
-   - **githubToken** (obligatorio, secreto): tu PAT.
-   - **defaultTimeoutMs** (opcional): `1800000` por defecto.
-5. Reinicia el MCP y comprueba que aparecen los 4 tools.
+3. AntiGem will download the repo, run `npm install`, and start `node server/index.js`.
+4. In the MCP settings, fill in:
+   - **githubToken** (required, secret): your PAT.
+   - **defaultTimeoutMs** (optional): `1800000` by default.
+5. Restart the MCP and check that the 4 tools appear.
 
-### Instalación manual (desarrollo)
+### Manual installation (development)
 
 ```bash
 git clone https://github.com/Yandrox/antigem-exe-builder.git
 cd antigem-exe-builder
 npm install
-export GITHUB_TOKEN=ghp_tu_token
-npm start        # logs por stderr, protocolo MCP por stdout
+export GITHUB_TOKEN=ghp_your_token
+npm start        # logs to stderr, MCP protocol over stdout
 ```
 
-## Generar el PAT paso a paso
+## Generating the PAT step by step
 
-1. Entra en <https://github.com/settings/tokens>.
+1. Go to <https://github.com/settings/tokens>.
 2. **Generate new token → Generate new token (classic)**.
-3. Nombre: `antigem-exe-builder`.
-4. Expiración: la que prefieras (30–90 días).
-5. Marca los scopes:
-   - ✅ `repo` (leer repos, hacer commit del workflow, descargar artifacts)
-   - ✅ `workflow` (disparar `workflow_dispatch`)
-6. **Generate token** y copia el valor (`ghp_…`): solo se muestra una vez.
-7. Pégalo en AntiGem como `githubToken`. El MCP lo enmascara en logs como `ghp_***`.
+3. Name: `antigem-exe-builder`.
+4. Expiration: whichever you prefer (30–90 days).
+5. Check the scopes:
+   - ✅ `repo` (read repos, commit the workflow, download artifacts)
+   - ✅ `workflow` (trigger `workflow_dispatch`)
+6. **Generate token** and copy the value (`ghp_…`): it is shown only once.
+7. Paste it into AntiGem as `githubToken`. The MCP masks it in logs as `ghp_***`.
 
-> Si usas *fine-grained tokens*: selecciona el repo, y en permisos pon **Actions: Read and write**, **Contents: Read and write** y **Metadata: Read**.
+> If you use *fine-grained tokens*: select the repo, and in permissions set **Actions: Read and write**, **Contents: Read and write**, and **Metadata: Read**.
 
-## Uso
+## Usage
 
 ```
-Usuario: "compila https://github.com/Yandrox/mi-script a un .exe y guárdalo en Descargas"
-Agente:   exe_build_all({ owner: "Yandrox", repo: "mi-script", savePath: "/sdcard/Download/mi-script.exe" })
+User:  "compile https://github.com/Yandrox/mi-script to an .exe and save it to Downloads"
+Agent: exe_build_all({ owner: "Yandrox", repo: "mi-script", savePath: "/sdcard/Download/mi-script.exe" })
 ```
 
-Como un build de Windows tarda más que el timeout típico de un cliente MCP (60 s), cada tool trabaja en tramos de ~50 s y devuelve `pending: true` con un `nextCall`. El agente repite la llamada con el `runId` hasta que `stage` sea `completed`:
+Since a Windows build takes longer than the typical MCP client timeout (60 s), each tool works in chunks of ~50 s and returns `pending: true` with a `nextCall`. The agent repeats the call with the `runId` until `stage` is `completed`:
 
 ```json
 {
@@ -93,7 +95,7 @@ Como un build de Windows tarda más que el timeout típico de un cliente MCP (60
 }
 ```
 
-Respuesta final correcta:
+Correct final response:
 
 ```json
 {
@@ -111,45 +113,45 @@ Respuesta final correcta:
 
 ## Tools
 
-| Tool | Cuándo usarlo | Entrada |
+| Tool | When to use it | Input |
 | --- | --- | --- |
-| `exe_build_all` | **Recomendado.** Todo en uno | `owner`, `repo`, `savePath`, `ref?`, `timeoutMs?`, `projectType?`, `runId?` (continuar) |
-| `exe_trigger_build` | Solo disparar y obtener `runId` | `owner`, `repo`, `ref?`, `projectType?` |
-| `exe_check_build` | Consultar o esperar un run | `owner`, `repo`, `runId`, `waitForCompletion?`, `timeoutMs?` |
-| `exe_download` | Descargar un run ya exitoso | `owner`, `repo`, `runId`, `savePath` |
+| `exe_build_all` | **Recommended.** All-in-one | `owner`, `repo`, `savePath`, `ref?`, `timeoutMs?`, `projectType?`, `runId?` (continue) |
+| `exe_trigger_build` | Only trigger and get `runId` | `owner`, `repo`, `ref?`, `projectType?` |
+| `exe_check_build` | Check or wait for a run | `owner`, `repo`, `runId`, `waitForCompletion?`, `timeoutMs?` |
+| `exe_download` | Download an already successful run | `owner`, `repo`, `runId`, `savePath` |
 
-### Tipos de proyecto detectados
+### Detected project types
 
-| Tipo | Marcadores | Compilación |
+| Type | Markers | Build |
 | --- | --- | --- |
 | `python` | `pyproject.toml`, `requirements.txt`, `setup.py`, `*.py` | PyInstaller `--onefile` |
-| `cpp` | `CMakeLists.txt`, `Makefile`, `*.cpp`, `*.c` | CMake/Make o `g++ -static` (MinGW) |
+| `cpp` | `CMakeLists.txt`, `Makefile`, `*.cpp`, `*.c` | CMake/Make or `g++ -static` (MinGW) |
 | `rust` | `Cargo.toml` | `cargo build --release` |
 | `go` | `go.mod` | `go build` (`CGO_ENABLED=0`) |
 | `node` | `package.json` | `npx pkg` (node18-win-x64) |
 
-## Errores y solución
+## Errors and troubleshooting
 
-| Código | Causa | Solución |
+| Code | Cause | Solution |
 | --- | --- | --- |
-| `GITHUB_AUTH` | PAT inválido o sin scopes | Regenerar con `repo` + `workflow` |
-| `GITHUB_NOT_FOUND` | Repo/ref inexistente o sin acceso | Revisar `owner/repo` y la rama |
-| `VALIDATION_ERROR` | Repo privado, `savePath` inseguro, tipo no detectado | Hacer público el repo, usar `/sdcard/...`, pasar `projectType` |
-| `BUILD_TIMEOUT` | El build no terminó | Subir `timeoutMs` y repetir `exe_check_build` |
-| `WORKFLOW_ERROR` | Build fallido o dispatch rechazado | Abrir `htmlUrl` y corregir el step |
-| `ARTIFACT_MISSING` | No hay `.exe` o expiró | Revisar `htmlUrl`; recompilar |
-| `GITHUB_REQUEST` | Red/5xx/rate limit | Reintentar más tarde |
-| `TEMPLATE_MISSING` | Instalación incompleta | Reinstalar el MCP |
+| `GITHUB_AUTH` | Invalid PAT or missing scopes | Regenerate with `repo` + `workflow` |
+| `GITHUB_NOT_FOUND` | Repo/ref does not exist or no access | Check `owner/repo` and the branch |
+| `VALIDATION_ERROR` | Private repo, unsafe `savePath`, type not detected | Make the repo public, use `/sdcard/...`, pass `projectType` |
+| `BUILD_TIMEOUT` | The build did not finish | Increase `timeoutMs` and retry `exe_check_build` |
+| `WORKFLOW_ERROR` | Failed build or rejected dispatch | Open `htmlUrl` and fix the step |
+| `ARTIFACT_MISSING` | No `.exe` or it expired | Check `htmlUrl`; rebuild |
+| `GITHUB_REQUEST` | Network/5xx/rate limit | Retry later |
+| `TEMPLATE_MISSING` | Incomplete installation | Reinstall the MCP |
 
-## Seguridad
+## Security
 
-- El PAT nunca se registra: se enmascara (`ghp_***`).
-- `savePath` se valida contra path traversal (`..`) y solo permite `/storage`, `/sdcard`, `/data/data`, `/data/user/0` o el cwd.
-- Los ZIP de artifacts se extraen en memoria y se escribe **solo** el `.exe` elegido, con nombre saneado (protección zip-slip).
-- El workflow no usa secrets ni credenciales.
-- Todas las llamadas a GitHub reintentan con backoff exponencial (máx. 3) solo en errores retryables.
+- The PAT is never logged: it is masked (`ghp_***`).
+- `savePath` is validated against path traversal (`..`) and only allows `/storage`, `/sdcard`, `/data/data`, `/data/user/0`, or the cwd.
+- Artifact ZIPs are extracted in memory and **only** the chosen `.exe` is written, with a sanitized name (zip-slip protection).
+- The workflow uses no secrets or credentials.
+- All GitHub calls retry with exponential backoff (max. 3) only on retryable errors.
 
-## Estructura
+## Structure
 
 ```
 antigem-exe-builder/
@@ -158,6 +160,8 @@ antigem-exe-builder/
 ├── .gitignore
 ├── LICENSE
 ├── README.md
+├── docs/
+│   └── README.es.md
 ├── server/
 │   ├── index.js
 │   ├── lib/
@@ -179,6 +183,6 @@ antigem-exe-builder/
     └── smoke.md
 ```
 
-## Licencia
+## License
 
-GNU Affero General Public License v3.0 or later — ver [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 or later — see [LICENSE](LICENSE).
